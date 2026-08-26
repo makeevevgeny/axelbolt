@@ -1,0 +1,65 @@
+project = "mk8s-demo-25q3-2"
+zone    = "ru-central1-a"
+
+network_name            = "axelbolt-agones-network"
+network_internet_access = true
+network_mtu             = 1500
+
+subnet_name = "axelbolt-agones-subnet"
+subnet_cidr = "192.168.0.0/16"
+
+egress_nat_name                         = "axelbolt-agones-egress-nat"
+egress_nat_external_address_count       = 1
+egress_nat_external_address_name_prefix = "axelbolt-agones-egress-ip"
+
+node_external_address_count       = 6
+node_external_address_name_prefix = "axelbolt-agones-node-ip"
+
+cluster_name                          = "axelbolt-agones"
+cluster_display_name                  = "Axelbolt Agones"
+cluster_description                   = "Managed Kubernetes cluster for Axelbolt Agones pilot."
+cluster_zone                          = "ru-central1-b"
+cluster_primary_endpoint_address_name = "axelbolt-agones-primary-endpoint"
+cluster_public_endpoint_enabled       = true
+cluster_public_endpoint_address_name  = "axelbolt-agones-public-endpoint"
+
+pods_cidr        = "10.244.0.0/16"
+services_cidr    = "10.96.0.0/16"
+release_channel  = "stable"
+kubernetes_version = "v1.34.1-mws.1"
+
+maintenance_days     = ["MONDAY", "WEDNESDAY"]
+maintenance_hour     = 3
+maintenance_duration = "4h"
+
+node_service_account_name         = "axelbolt-agones-nodes"
+default_node_vm_type_ref          = "compute/vmTypes/gen-2-8"
+default_node_image_storage_size   = "20GB"
+default_node_image_storage_iops   = null
+default_node_labels = {
+  workload = "agones"
+  client   = "axelbolt"
+}
+
+node_groups = {
+  "agones-ng-1" = {
+    node_count = 3
+    zone       = "ru-central1-a"
+    labels = {
+      pool = "game-servers-1"
+    }
+  }
+  "agones-ng-2" = {
+    node_count = 3
+    zone       = "ru-central1-b"
+    labels = {
+      pool = "game-servers-2"
+    }
+  }
+}
+
+create_agones_firewall_rule = true
+agones_firewall_rule_name   = "allow-agones-udp-7000-8000"
+agones_source_cidrs         = ["0.0.0.0/0"]
+agones_destination_cidrs    = ["192.168.0.0/16"]
+agones_proto_ports          = ["UDP:7000-8000"]
