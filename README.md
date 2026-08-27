@@ -1,4 +1,3 @@
-<<<<<<< HEAD
 # Axelbolt Agones Managed Kubernetes Terraform
 
 Terraform-шаблон под MWS Managed Kubernetes для пилота Agones.
@@ -16,7 +15,85 @@ Terraform-шаблон под MWS Managed Kubernetes для пилота Agones.
 - Managed Kubernetes node groups из map-переменной `node_groups`.
 - Optional firewall rule для Agones UDP hostPort range `7000-8000`.
 
-## Быстрый старт
+## 1. Установка Terraform CLI
+
+Нужен Terraform `>= 1.11` (см. `versions.tf`).
+
+`releases.hashicorp.com` **недоступен напрямую с территории РФ** (санкционные ограничения HashiCorp) — обычная команда `curl .../releases.hashicorp.com/...` не отработает. У MWS есть собственное зеркало с тем же набором файлов, `hc-mirror.mws.cloud`, — просто заменяем хост в URL, всё остальное идентично официальной установке:
+
+```bash
+mkdir -p ~/bin
+curl -fsSLo /tmp/terraform.zip https://hc-mirror.mws.cloud/terraform/1.16.0/terraform_1.16.0_linux_amd64.zip
+unzip -o /tmp/terraform.zip -d ~/bin
+export PATH="$HOME/bin:$PATH"
+terraform version
+```
+
+Для macOS/другой архитектуры поменяйте `linux_amd64` на `darwin_amd64` / `darwin_arm64` и т.д. — список доступных версий и платформ: https://hc-mirror.mws.cloud/terraform/.
+
+Альтернатива — обычный пакетный менеджер (`brew`, `snap`, `choco`), если он у вас уже настроен на доступ во внешний интернет (например, через корпоративный proxy) — тогда HashiCorp-блокировка вас не касается вообще, зеркало не нужно.
+
+## 2. Настройка провайдера (network mirror)
+
+Провайдер `mws-cloud/mws` **не публикуется в публичном Terraform Registry** — без дополнительной настройки `terraform init` попытается уйти на `registry.terraform.io`, не найдёт там провайдер и упадёт с ошибкой `does not have a provider named ...`.
+
+Создайте `~/.terraformrc` (Linux/macOS) или `%APPDATA%\terraform.rc` (Windows) со следующим содержимым:
+
+```hcl
+provider_installation {
+  network_mirror {
+    url     = "https://storage.mwsapis.ru/mws-terraform/"
+    include = ["registry.terraform.io/mws-cloud/*", "registry.opentofu.org/mws-cloud/*"]
+  }
+
+  direct {
+    exclude = ["registry.terraform.io/mws-cloud/*", "registry.opentofu.org/mws-cloud/*"]
+  }
+}
+```
+
+Это разовая настройка окружения — нужна на любой машине (локальной или CI), где `provider_installation` ещё не сконфигурирован. Путь к конфигу можно переопределить переменной `TF_CLI_CONFIG_FILE`, если не хотите трогать глобальный `~/.terraformrc`.
+
+## 3. Аутентификация
+
+Провайдеру нужен один из двух способов авторизации (`mws_token` или `service_account_authorized_key_path`) — по умолчанию оба `null`, задавать нужно явно. Принципиально есть два варианта:
+
+1. **От сервисного аккаунта** — authorized key или IAM-токен, выпущенные для service account. Основной способ для CI и продолжительной работы.
+2. **От своей федеративной учётной записи (LDAP)** — через `mws` CLI, авторизация личной УЗ. Токен на выходе живёт 5 минут — подходит только для быстрого локального теста.
+
+
+### Service account authorized key (рекомендуемый способ, в т.ч. для CI)
+
+1. Через федеративную УЗ зайдите в UI MWS и создайте/выберите service account с ролью `editor` или выше.
+2. Выпустите authorized key, сохраните файл локально.
+3. Передайте путь к нему через переменную окружения
+
+```bash
+export MWS_SERVICE_ACCOUNT_AUTHORIZED_KEY_PATH="<path-to-authorized-key.json>"
+```
+
+### IAM token (быстрый локальный тест, не для постоянного использования)
+
+**Токен действителен 5 минут и предназначен только для тестирования** — годится, чтобы один раз прогнать `plan`, но не подходит для длинного `apply` или для хранения в CI-секретах.
+
+```bash
+export MWS_TOKEN="<iam-token>"
+```
+
+Если токен нужно выпустить из-под собственной федеративной УЗ (LDAP), а не сервисного аккаунта, — через `mws` CLI:
+
+```bash
+mws init --profile <profile-name>
+mws profile activate <profile-name>
+mws profile param set project <project> --profile <profile-name>
+mws profile param set zone ru-central1-a --profile <profile-name>
+
+export MWS_TOKEN="$(mws iam create-token --profile <profile-name> --format text)"
+```
+
+Terraform-провайдер CLI profile напрямую не читает — токен из активного профиля всё равно нужно вручную передать в `MWS_TOKEN`, как показано выше.
+
+## 4. Что поменять перед первым запуском
 
 Скопировать пример переменных:
 
@@ -24,42 +101,38 @@ Terraform-шаблон под MWS Managed Kubernetes для пилота Agones.
 cp terraform.tfvars.example terraform.tfvars
 ```
 
-Заполнить `project`, зоны, размеры node group и имена ресурсов.
+`terraform.tfvars` не коммитится (см. `.gitignore`). В `variables.tf` без дефолтов и обязательны к заполнению:
 
-Для локального интерактивного запуска можно авторизоваться через federated MWS CLI profile:
+| переменная | что это |
+|---|---|
+| `project` | имя MWS-проекта |
+| `network_name` | имя VPC-сети |
+| `subnet_name` | имя подсети |
+| `egress_nat_name` | имя Egress NAT |
+| `egress_nat_external_address_name_prefix` | префикс имён IP под Egress NAT |
+| `node_external_address_name_prefix` | префикс имён IP под worker-ноды |
+| `cluster_name` | имя MK8s-кластера |
+| `cluster_primary_endpoint_address_name` | имя internal-адреса под API-эндпоинт |
+| `node_service_account_name` | имя service account для нод |
+| `node_groups` | map с node group'ами (кол-во групп и нод в каждой) |
 
-```bash
-mws init --profile <profile-name>
-mws profile activate <profile-name>
-mws profile param set project <project> --profile <profile-name>
-mws profile param set zone ru-central1-a --profile <profile-name>
-```
+Всё это уже заполнено в `terraform.tfvars.example` под текущий пилот — при необходимости поменяйте значения под свой запуск.
 
-Terraform provider не использует CLI profile напрямую. Для запуска `terraform plan/apply` нужно выпустить IAM token из активного профиля и передать его в provider:
+Дополнительно стоит явно проверить перед первым `apply` (есть дефолты, но их стоит осознанно пересмотреть под задачу):
 
-```bash
-export MWS_TOKEN="$(mws iam create-token --profile <profile-name> --format text)"
-```
+- `zone` / `cluster_zone` — зоны развёртывания.
+- `node_groups` — размер нод-групп.
+- `default_node_vm_type_ref` (дефолтное значение в `terraform.tfvars.example` — `compute/vmTypes/gen-2-8`, 2 vCPU/8ГБ) — ресурсные характеристики ВМ, необходимо выбрать исходя из потребностей. Доступны следующие предсозданные типы (`ref` указывается с префиксом `compute/vmTypes/`, например `compute/vmTypes/gen-24-48`):
 
-Для CI/автоматизации рекомендуется service account authorized key:
+  | Профиль (соотношение vCPU:RAM) | `gen` | `base` |
+  |---|---|---|
+  | 1:2 (high CPU) | `gen-2-4`, `gen-4-8`, `gen-8-16`, `gen-12-24`, `gen-16-32`, `gen-24-48`, `gen-32-64`, `gen-48-96` | `base-2-4`, `base-4-8`, `base-8-16`, `base-16-32`, `base-24-48`, `base-32-64` |
+  | 1:4 (balanced) | `gen-2-8`, `gen-4-16`, `gen-8-32`, `gen-12-48`, `gen-16-64`, `gen-24-96`, `gen-32-128`, `gen-48-192` | `base-2-8`, `base-4-16`, `base-8-32`, `base-16-64`, `base-24-96`, `base-32-128` |
+  | 1:8 (high memory) | `gen-2-16`, `gen-4-32`, `gen-8-64`, `gen-12-96`, `gen-16-128`, `gen-24-192` | `base-2-16`, `base-4-32`, `base-8-64`, `base-16-128`, `base-24-192` |
 
-```bash
-export MWS_SERVICE_ACCOUNT_AUTHORIZED_KEY_PATH="<path-to-authorized-key.json>"
-export MWS_PROJECT="<project>"
-export MWS_ZONE="ru-central1-a"
-```
+- `kubernetes_version`, `release_channel` — актуальная поддерживаемая версия.
 
-Terraform должен быть версии `1.11+`. Обновить локальный бинарник без изменения системной установки можно так:
-
-```bash
-mkdir -p ~/bin
-curl -fsSLo /tmp/terraform_1.11.4_linux_amd64.zip https://releases.hashicorp.com/terraform/1.11.4/terraform_1.11.4_linux_amd64.zip
-unzip -o /tmp/terraform_1.11.4_linux_amd64.zip -d ~/bin
-export PATH="$HOME/bin:$PATH"
-terraform version
-```
-
-Инициализация и применение:
+## 5. Инициализация и применение
 
 ```bash
 terraform init
@@ -96,6 +169,10 @@ agones_proto_ports = ["UDP:7000-8000"]
 
 ## Источники
 
+- Что такое Terraform в MWS: https://mws.ru/docs/cloud-platform/terraform/general/whatis-terraform.html
+- Установка Terraform CLI и настройка провайдера: https://mws.ru/docs/cloud-platform/terraform/general/terraform-install.html
+- Аутентификация провайдера: https://mws.ru/docs/cloud-platform/terraform/general/authentication.html
+- MWS-зеркало бинарников Terraform (замена releases.hashicorp.com для РФ): https://hc-mirror.mws.cloud/terraform/
 - MWS Terraform provider: https://mws.ru/docs/cloud-platform/terraform/provider.html
 - Terraform quickstart: https://mws.ru/docs/cloud-platform/terraform/general/terraform-quickstart.html
 - Network/subnet: https://mws.ru/docs/cloud-platform/terraform/general/resources-network-and-subnet.html
@@ -104,97 +181,3 @@ agones_proto_ports = ["UDP:7000-8000"]
 - Managed Kubernetes cluster: https://mws.ru/docs/cloud-platform/mk8s/general/cluster-create.html
 - Managed Kubernetes node group: https://mws.ru/docs/cloud-platform/terraform/provider/resources/mk8s_node_group.html
 - Firewall rule: https://mws.ru/docs/cloud-platform/terraform/provider/resources/vpc_firewall_rule.html
-=======
-# axelbolt
-
-
-
-## Getting started
-
-To make it easy for you to get started with GitLab, here's a list of recommended next steps.
-
-Already a pro? Just edit this README.md and make it your own. Want to make it easy? [Use the template at the bottom](#editing-this-readme)!
-
-## Add your files
-
-- [ ] [Create](https://docs.gitlab.com/ee/user/project/repository/web_editor.html#create-a-file) or [upload](https://docs.gitlab.com/ee/user/project/repository/web_editor.html#upload-a-file) files
-- [ ] [Add files using the command line](https://docs.gitlab.com/ee/gitlab-basics/add-file.html#add-a-file-using-the-command-line) or push an existing Git repository with the following command:
-
-```
-cd existing_repo
-git remote add origin https://gitlab.services.mts.ru/mws-l2-private-k8s/clients/axelbolt.git
-git branch -M master
-git push -uf origin master
-```
-
-## Integrate with your tools
-
-- [ ] [Set up project integrations](https://gitlab.services.mts.ru/mws-l2-private-k8s/clients/axelbolt/-/settings/integrations)
-
-## Collaborate with your team
-
-- [ ] [Invite team members and collaborators](https://docs.gitlab.com/ee/user/project/members/)
-- [ ] [Create a new merge request](https://docs.gitlab.com/ee/user/project/merge_requests/creating_merge_requests.html)
-- [ ] [Automatically close issues from merge requests](https://docs.gitlab.com/ee/user/project/issues/managing_issues.html#closing-issues-automatically)
-- [ ] [Enable merge request approvals](https://docs.gitlab.com/ee/user/project/merge_requests/approvals/)
-- [ ] [Automatically merge when pipeline succeeds](https://docs.gitlab.com/ee/user/project/merge_requests/merge_when_pipeline_succeeds.html)
-
-## Test and Deploy
-
-Use the built-in continuous integration in GitLab.
-
-- [ ] [Get started with GitLab CI/CD](https://docs.gitlab.com/ee/ci/quick_start/index.html)
-- [ ] [Analyze your code for known vulnerabilities with Static Application Security Testing(SAST)](https://docs.gitlab.com/ee/user/application_security/sast/)
-- [ ] [Deploy to Kubernetes, Amazon EC2, or Amazon ECS using Auto Deploy](https://docs.gitlab.com/ee/topics/autodevops/requirements.html)
-- [ ] [Use pull-based deployments for improved Kubernetes management](https://docs.gitlab.com/ee/user/clusters/agent/)
-- [ ] [Set up protected environments](https://docs.gitlab.com/ee/ci/environments/protected_environments.html)
-
-***
-
-# Editing this README
-
-When you're ready to make this README your own, just edit this file and use the handy template below (or feel free to structure it however you want - this is just a starting point!). Thank you to [makeareadme.com](https://www.makeareadme.com/) for this template.
-
-## Suggestions for a good README
-Every project is different, so consider which of these sections apply to yours. The sections used in the template are suggestions for most open source projects. Also keep in mind that while a README can be too long and detailed, too long is better than too short. If you think your README is too long, consider utilizing another form of documentation rather than cutting out information.
-
-## Name
-Choose a self-explaining name for your project.
-
-## Description
-Let people know what your project can do specifically. Provide context and add a link to any reference visitors might be unfamiliar with. A list of Features or a Background subsection can also be added here. If there are alternatives to your project, this is a good place to list differentiating factors.
-
-## Badges
-On some READMEs, you may see small images that convey metadata, such as whether or not all the tests are passing for the project. You can use Shields to add some to your README. Many services also have instructions for adding a badge.
-
-## Visuals
-Depending on what you are making, it can be a good idea to include screenshots or even a video (you'll frequently see GIFs rather than actual videos). Tools like ttygif can help, but check out Asciinema for a more sophisticated method.
-
-## Installation
-Within a particular ecosystem, there may be a common way of installing things, such as using Yarn, NuGet, or Homebrew. However, consider the possibility that whoever is reading your README is a novice and would like more guidance. Listing specific steps helps remove ambiguity and gets people to using your project as quickly as possible. If it only runs in a specific context like a particular programming language version or operating system or has dependencies that have to be installed manually, also add a Requirements subsection.
-
-## Usage
-Use examples liberally, and show the expected output if you can. It's helpful to have inline the smallest example of usage that you can demonstrate, while providing links to more sophisticated examples if they are too long to reasonably include in the README.
-
-## Support
-Tell people where they can go to for help. It can be any combination of an issue tracker, a chat room, an email address, etc.
-
-## Roadmap
-If you have ideas for releases in the future, it is a good idea to list them in the README.
-
-## Contributing
-State if you are open to contributions and what your requirements are for accepting them.
-
-For people who want to make changes to your project, it's helpful to have some documentation on how to get started. Perhaps there is a script that they should run or some environment variables that they need to set. Make these steps explicit. These instructions could also be useful to your future self.
-
-You can also document commands to lint the code or run tests. These steps help to ensure high code quality and reduce the likelihood that the changes inadvertently break something. Having instructions for running tests is especially helpful if it requires external setup, such as starting a Selenium server for testing in a browser.
-
-## Authors and acknowledgment
-Show your appreciation to those who have contributed to the project.
-
-## License
-For open source projects, say how it is licensed.
-
-## Project status
-If you have run out of energy or time for your project, put a note at the top of the README saying that development has slowed down or stopped completely. Someone may choose to fork your project or volunteer to step in as a maintainer or owner, allowing your project to keep going. You can also make an explicit request for maintainers.
->>>>>>> c26e721f56967275651499757494d04b9f571a45
